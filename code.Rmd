@@ -1,0 +1,245 @@
+---
+title: "Grp9_ASDS6303"
+author: "Hareen Maddipatla"
+date: "2025-04-23"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(readxl)
+library(dplyr)
+library(plotly)
+library(cluster)
+library(ggplot2)
+library(corrplot)
+library(factoextra)
+library(tidyr)
+library(caret)
+library(C50)
+library(rpart.plot)
+library(lubridate)
+library(zoo)
+library(FactoMineR)
+```
+
+## Importing the dataset
+```{r}
+data <- read.table("household_power_consumption.txt", 
+                   sep = ";", 
+                   header = TRUE, 
+                   stringsAsFactors = FALSE)
+
+# Write the data to a CSV file
+write.csv(data, file = "household_power_consumption.csv", row.names = FALSE)
+```
+
+## Descriptive Analytics
+```{r}
+str(data)
+```
+
+```{r}
+summary_stats <- summary(data)
+print(summary_stats)
+```
+
+## Data Cleaning
+```{r}
+# Converting character columns to numeric
+data <- data %>%
+  mutate(across(-c(Date, Time), ~ as.numeric(.)))
+
+# Aggregating the dataset from minute data to hour data
+data <- data %>%
+  mutate(datetime = dmy_hms(paste(Date, Time)))
+
+data <- data %>%
+  mutate(hour = floor_date(datetime, unit = "hour"))
+
+data_hourly <- data %>%
+  group_by(hour) %>%
+  summarise(
+    Global_active_power   = mean(Global_active_power, na.rm = TRUE),
+    Global_reactive_power = mean(Global_reactive_power, na.rm = TRUE),
+    Voltage               = mean(Voltage, na.rm = TRUE),
+    Global_intensity      = mean(Global_intensity, na.rm = TRUE),
+    Sub_metering_1        = sum(Sub_metering_1, na.rm = TRUE),
+    Sub_metering_2        = sum(Sub_metering_2, na.rm = TRUE),
+    Sub_metering_3        = sum(Sub_metering_3, na.rm = TRUE)
+  ) %>%
+  ungroup()
+
+data_hourly <- data_hourly %>%
+  mutate(
+    Date = as.Date(hour),
+    Time = format(hour, "%H:%M:%S")
+  ) %>%
+  select(Date, Time, everything(), -hour)  # Moving Date/Time to the front, drop 'hour'
+
+data_hourly <- data_hourly %>%
+  mutate(across(everything(), ~ na.locf(na.locf(., na.rm = FALSE), fromLast = TRUE)))
+
+summary(data_hourly)
+df <- as.data.frame(data_hourly)
+```
+
+## EDA
+```{r}
+# Line plot of average Global_active_power by hour
+data_hourly %>%
+  mutate(Hour = hour(as.POSIXct(Time, format="%H:%M:%S"))) %>%
+  group_by(Hour) %>%
+  summarise(Avg_Power = mean(Global_active_power, na.rm = TRUE)) %>%
+  ggplot(aes(x = Hour, y = Avg_Power)) +
+  geom_line(color = "steelblue") +
+  labs(title = "How does electricity usage vary throughout the day?",
+       x = "Hour of Day", y = "Average Global Active Power")
+```
+  
+The line plot reveals distinct patterns in residential electricity consumption across the 24-hour cycle. During the early morning hours between midnight and 5 AM, electricity usage is at its lowest, averaging around 0.4 to 0.7 kilowatts. This is expected, as most residents are asleep, and only essential appliances like refrigerators or routers remain active. Starting around 6 AM, there's a sharp increase in usage, peaking around 7 to 8 AM. This morning spike corresponds to typical household routines such as cooking breakfast, using electric kettles and toasters, heating water, and increased lighting usage.  
+Following the morning peak, consumption steadily declines throughout the daytime hours (10 AM to 4 PM), maintaining moderate levels around 1.0 to 1.2 kW. This pattern likely reflects a period when many household members are away at work or school, leaving behind only background appliances in operation. The most prominent rise occurs in the evening, with electricity usage surging sharply between 6 PM and 9 PM, reaching the day’s highest levels around 8–9 PM. This reflects the post-work period when households engage in dinner preparation, leisure activities involving TVs or computers, and use of washing machines or dishwashers.  
+After 9 PM, electricity consumption begins to taper off again, indicating the transition toward night routines and reduced activity. Overall, the plot highlights the influence of human behavior and daily schedules on energy consumption. These cyclical usage trends can be valuable for demand forecasting, smart grid optimization, and clustering similar consumption periods based on their temporal profiles  
+
+
+```{r}
+# Box plot of usage by weekday
+data_hourly %>%
+  mutate(Weekday = weekdays(as.Date(Date)),
+         Weekend = ifelse(Weekday %in% c("Saturday", "Sunday"), "Weekend", "Weekday")) %>%
+  ggplot(aes(x = Weekend, y = Global_active_power, fill = Weekend)) +
+  geom_boxplot() +
+  labs(title = "Are weekends different from weekdays in power usage?",
+       x = "", y = "Global Active Power")
+```
+  
+The box plot compares global active power usage between weekdays and weekends to assess if residential consumption patterns differ based on the day of the week. The data reveals that weekends tend to show slightly higher median electricity usage than weekdays. Additionally, the interquartile range (IQR) for weekends is wider, indicating greater variability in household power consumption during these days. This can be attributed to residents spending more time at home on weekends, engaging in energy-intensive activities such as cooking elaborate meals, using entertainment systems, doing laundry, or operating heating/cooling systems throughout the day.  
+On the other hand, weekday consumption appears to be more consistent and slightly lower in median values. This reflects routine behavior where most household members are likely away at work or school during daytime hours, leading to stable but reduced electricity usage largely driven by background appliances.  
+The presence of more high-end outliers on weekends also supports the observation that peak usage events are more common on non-working days—possibly when families gather, entertain, or perform chores that are deferred during the week. From a demand-side management perspective, these insights can help utility companies adjust dynamic pricing strategies and load balancing algorithms for weekend peaks, or help energy-conscious users plan their consumption behavior accordingly.  
+
+
+```{r}
+# Bar plot of monthly average power usage
+data_hourly %>%
+  mutate(Month = format(as.Date(Date), "%b"),
+         Month = factor(Month, levels = month.abb)) %>%  # reorder months
+  group_by(Month) %>%
+  summarise(Monthly_Avg = mean(Global_active_power, na.rm = TRUE)) %>%
+  ggplot(aes(x = Month, y = Monthly_Avg)) +
+  geom_col(fill = "darkgreen") +
+  labs(title = "Is there a seasonal trend in electricity consumption?",
+       x = "Month", y = "Global Active Power")
+```
+  
+The bar chart illustrates the average monthly electricity usage across the year, measured by global active power. A clear seasonal trend is observed, with notably higher consumption during the winter months—particularly in December, January, and February. This aligns with colder weather conditions that increase the demand for space heating, water heating, and indoor lighting. Electric heaters, radiators, and possibly heated flooring systems are often used extensively during this time, especially in electrically heated homes.  
+Conversely, the lowest electricity usage occurs in the summer months, especially in July and August, which may reflect reduced reliance on energy-intensive appliances. In some regions, summer cooling demands may be met by air conditioners, but if these are not electric or if the local climate is temperate, usage remains lower. Additionally, summer holidays can reduce occupancy at home, especially during daytime hours, which also contributes to decreased consumption.  
+The moderate usage observed in spring and fall (e.g., March, April, and October) reflects transitional periods where neither heating nor cooling is heavily required, leading to more balanced energy profiles. These seasonal fluctuations highlight how electricity consumption is closely tied to external climate conditions and lifestyle adjustments, underscoring the importance of season-aware forecasting and seasonal load management for energy suppliers.  
+
+
+```{r}
+# Time series line chart of usage over time
+data_hourly %>%
+  ggplot(aes(x = as.POSIXct(paste(Date, Time)), y = Global_active_power)) +
+  geom_line(color = "tomato") +
+  labs(title = "What does the electricity usage look like over the entire period?",
+       x = "Time", y = "Global Active Power")
+```
+  
+The time series plot displays the trend of global active power consumption over a multi-year period, spanning from late 2006 through late 2010. The most striking observation is the cyclical wave-like pattern seen year after year, reflecting consistent seasonal consumption behaviors. Peak usage appears to occur during colder months, likely due to the reliance on electric heating, while valleys represent summer periods with lower demand. The plot shows clear annual periodicity, which aligns with typical residential electricity demand patterns driven by weather, holiday routines, and occupancy behavior.  
+Additionally, there are intermittent sharp spikes in electricity usage, potentially representing days of unusually high activity or use of multiple high-power appliances. These could correspond to events such as holidays, hosting guests, or running multiple systems simultaneously. Conversely, there are also flat or near-zero drops, which may indicate missing data, sensor downtime, or power outages, particularly noticeable around mid-2008 and late 2010.  
+From an energy analytics and utility perspective, this plot is invaluable. It not only confirms strong seasonal variation in electricity usage but also helps in identifying abnormal periods, enabling better load forecasting, anomaly detection, and maintenance scheduling. Furthermore, such long-range temporal insights justify time-aware feature engineering and segmentation, supporting the motivation for clustering or predictive modeling based on time-aggregated usage profiles.  
+
+
+```{r}
+# Box plot of daily average power
+data_hourly %>%
+  mutate(Date_only = as.Date(Date)) %>%
+  group_by(Date_only) %>%
+  summarise(Daily_avg = mean(Global_active_power, na.rm = TRUE)) %>%
+  ggplot(aes(y = Daily_avg)) +
+  geom_boxplot(fill = "orange") +
+  labs(title = "What are the high-load vs low-load days?",
+       x = "", y = "Daily Average Power")
+```
+  
+The box plot offers a statistical overview of daily average electricity consumption across the dataset's time span. The y-axis represents the daily average of global active power (in kilowatts), allowing us to visually distinguish between low-load and high-load days. Most of the daily averages fall between approximately 0.6 kW and 1.4 kW, which constitutes the interquartile range. These are the "typical" days where residential energy usage reflects normal routines—combining background consumption with routine cooking, heating, and appliance usage.  
+However, the presence of significant outliers above 2 kW, extending even beyond 3 kW, indicates exceptionally high-load days. These might correspond to cold winter days when electric heating is heavily used, holidays or special events when many appliances are active, or periods of prolonged occupancy at home. On the lower end, although not shown clearly due to the box plot scaling issue (where x-axis appears misaligned), days with significantly reduced usage could represent times of vacancy, vacations, or outages.  
+This analysis is crucial from a demand forecasting and anomaly detection perspective. Identifying these high-load days can help energy providers anticipate grid stress, while low-load patterns could indicate optimization opportunities or data quality issues. From a user behavior standpoint, clustering based on these daily patterns can categorize days into behavioral profiles like "normal routine," "holiday usage," or "away days".  
+
+
+## Data Preprocessing
+```{r}
+rm(data)
+rm(data_hourly)
+# Removing Date and Time features for modelling
+df <- df %>% select(-Date, -Time)
+
+# Scaling numeric variables
+df <- scale(df)
+df <- as.data.frame(df)
+```
+
+# Clustering
+```{r}
+kmeans_result <- kmeans(df, centers = 3, nstart = 25)
+```
+
+```{r}
+# Convert scaled matrix to dataframe and add cluster as target
+df_knn <- as.data.frame(df)
+df_knn$Cluster <- as.factor(kmeans_result$cluster)
+```
+
+
+# KNN using optimal k
+```{r}
+# Splitting to training and testing sets
+train_index <- createDataPartition(df_knn$Cluster, p = 0.7, list = FALSE)
+train_data <- df_knn[train_index, ]
+test_data  <- df_knn[-train_index, ]
+```
+
+```{r}
+# Set 10-fold cross-validation
+train_control <- trainControl(method = "cv", number = 10)
+
+# Train KNN with automatic k tuning
+knn_model <- train(Cluster ~ ., data = train_data,
+                   method = "knn",
+                   trControl = train_control,
+                   tuneLength = 10)  # Tests k = 1 to 10
+
+# View results
+print(knn_model)
+plot(knn_model)
+```
+
+```{r}
+# Predict on test data
+predictions <- predict(knn_model, newdata = test_data)
+
+# Evaluate
+confusionMatrix(predictions, test_data$Cluster)
+```
+
+# C 5.0
+```{r}
+# Train the model
+c50_model <- C5.0(Cluster ~ ., data = train_data)
+
+# Train an rpart decision tree (not C5.0, but visually similar for demo)
+rpart_model <- rpart(Cluster ~ ., data = train_data, method = "class")
+
+# Plot the fancy tree
+rpart.plot(rpart_model, type = 2, extra = 104, cex = 0.7,
+           box.palette = "RdYlGn", main = "Decision Tree (rpart approximation)")
+```
+
+```{r}
+# Predict on test set
+c50_predictions <- predict(c50_model, newdata = test_data)
+
+# Confusion matrix
+confusionMatrix(c50_predictions, test_data$Cluster)
+```
+
